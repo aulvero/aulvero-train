@@ -12,10 +12,25 @@ model:
   init_std: 0.02
 
 pretrain:
+  # Per-source token files from scripts/build_data.py (data/mixes/aulvero-v1.yaml).
+  # The stable mix is used for warmup + stable phase, the anneal mix for the LR decay
+  # (more maths, code, Wikipedia and chat data, as in SmolLM2/3, MiniCPM and OLMo 2).
+  # Set mixture: null and train_bin/val_bin to use a single packed file instead.
+  data_dir: data/packed/aulvero-v1
+  mixture:
+    stable: {fwedu: 0.34, dclm: 0.11, fr_web: 0.25, wiki_en: 0.02, wiki_fr: 0.02,
+             code_edu: 0.11, python_edu: 0.03, finemath3: 0.06, cosmo: 0.06}
+    anneal: {fwedu: 0.18, dclm: 0.04, fr_web: 0.20, wiki_en: 0.03, wiki_fr: 0.04,
+             code_edu: 0.08, python_edu: 0.04, finemath3: 0.03, finemath4: 0.10,
+             cosmo: 0.06, code_anneal: 0.06, chat: 0.08, chat_fr: 0.06}
   train_bin: data/packed/pretrain/train.bin
   val_bin: data/packed/pretrain/val.bin
   out_dir: checkpoints/{name}/pretrain
   seed: 1337
+  # Muon (torch.optim.Muon, Moonlight RMS matching) on the block matrices, AdamW on
+  # embeddings and norms. On larochette (MI210) Muon reached ~1 nat lower validation loss
+  # than AdamW after 200 steps of Kestrel-250M at ~6% lower throughput (A/B, Dec 2026).
+  optimizer: muon           # adamw | muon
   # Warmup - stable - decay. The LR is flat for most of training and decays
   # linearly to min_learning_rate over the final decay_fraction of steps.
   lr_schedule: wsd
@@ -30,24 +45,29 @@ pretrain:
   eval_interval: 500
   eval_batches: 50
   save_interval: 1000
-  keep_last: 3             # older step-*.pt checkpoints are deleted
+  save_minutes: 30         # also checkpoint at least this often (wall clock)
+  keep_last: 2             # older step-*.pt checkpoints are deleted
+  deadline_reserve_s: 240  # with --deadline: time kept for the final eval + save
   precision: bf16
   compile: true
 
 finetune:
   init_checkpoint: checkpoints/{name}/pretrain/final.pt
   tokenizer: artifacts/tokenizer/tokenizer.json
+  # Pre-tokenised SFT mix from scripts/build_posttrain_data.py (SmolTalk, Luth FR,
+  # CAI revisions, identity). Set data: null to read `dataset` (jsonl / HF) instead.
+  data: data/posttrain/v1
   dataset: HuggingFaceTB/smol-smoltalk   # or a local .jsonl with a "messages" field
   split: train
   out_dir: checkpoints/{name}/sft
   seed: 1337
   seq_len: 2048
-  micro_batch_size: 8
-  grad_accum_steps: 8
+  micro_batch_size: 16      # packed rows of seq_len tokens per GPU
+  grad_accum_steps: 1
   epochs: 2
   lr_schedule: cosine
-  learning_rate: 0.0001
-  min_learning_rate: 0.0
+  learning_rate: 0.0002
+  min_learning_rate: 0.00002
   warmup_fraction: 0.03
   weight_decay: 0.01
   beta1: 0.9
@@ -56,5 +76,55 @@ finetune:
   val_fraction: 0.01
   log_interval: 10
   eval_interval: 200
-  eval_batches: 20
+  eval_batches: 10
   precision: bf16
+  compile: true
+
+preference:                 # posttrain/dpo.py
+  init_checkpoint: checkpoints/{name}/sft/final.pt
+  tokenizer: artifacts/tokenizer/tokenizer.json
+  data: data/posttrain/v1   # pref.{train,val}.npz
+  out_dir: checkpoints/{name}/dpo
+  seed: 1337
+  beta: 0.1
+  nll_coef: 0.2             # RPO-style NLL on the chosen answer (stabilises small models)
+  micro_batch_pairs: 4
+  grad_accum_steps: 2
+  epochs: 1
+  lr_schedule: cosine
+  learning_rate: 0.000001
+  min_learning_rate: 0.0
+  warmup_fraction: 0.1
+  weight_decay: 0.0
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  log_interval: 10
+  eval_interval: 100
+  eval_batches: 10
+  precision: bf16
+
+rl:                         # posttrain/grpo.py
+  init_checkpoint: checkpoints/{name}/dpo/final.pt
+  tokenizer: artifacts/tokenizer/tokenizer.json
+  data: data/posttrain/v1   # rl.{train,val}.jsonl
+  out_dir: checkpoints/{name}/rl
+  seed: 1337
+  max_steps: 400            # normally stopped earlier by --deadline
+  prompts_per_rank: 16
+  group_size: 8
+  temperature: 1.0
+  max_prompt_tokens: 512
+  max_new_tokens: 384
+  train_micro_batch: 16
+  learning_rate: 0.000001
+  warmup_steps: 10
+  weight_decay: 0.0
+  beta1: 0.9
+  beta2: 0.99
+  grad_clip: 1.0
+  kl_coef: 0.02
+  eval_prompts: 400
+  eval_batch: 100
+  log_interval: 1
+  save_every: 25

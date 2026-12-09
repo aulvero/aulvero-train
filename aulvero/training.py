@@ -64,26 +64,87 @@ def autocast(device: torch.device, precision: str):
     return nullcontext()
 
 
-def build_optimizer(model: torch.nn.Module, c: dict, device: torch.device) -> torch.optim.Optimizer:
-    """AdamW with no weight decay on norms (1-D parameters)."""
-    decay, no_decay = [], []
+class CombinedOptimizer:
+    """Several optimizers stepped together (Muon for hidden matrices + AdamW for the rest).
+
+    Exposes the small part of the ``torch.optim.Optimizer`` API the training loops use.
+    Every param group carries an ``lr_scale``; ``set_lr`` applies ``lr * lr_scale``.
+    """
+
+    def __init__(self, optimizers: list[torch.optim.Optimizer]):
+        self.optimizers = optimizers
+
+    @property
+    def param_groups(self):
+        return [g for opt in self.optimizers for g in opt.param_groups]
+
+    def step(self) -> None:
+        for opt in self.optimizers:
+            opt.step()
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        for opt in self.optimizers:
+            opt.zero_grad(set_to_none=set_to_none)
+
+    def state_dict(self) -> dict:
+        return {"optimizers": [opt.state_dict() for opt in self.optimizers]}
+
+    def load_state_dict(self, state: dict) -> None:
+        for opt, s in zip(self.optimizers, state["optimizers"], strict=True):
+            opt.load_state_dict(s)
+
+
+def set_lr(optimizer, lr: float) -> None:
+    for group in optimizer.param_groups:
+        group["lr"] = lr * group.get("lr_scale", 1.0)
+
+
+def build_optimizer(model: torch.nn.Module, c: dict, device: torch.device):
+    """AdamW (default) or Muon + AdamW, with no weight decay on norms (1-D parameters).
+
+    ``optimizer: muon`` uses ``torch.optim.Muon`` (Newton-Schulz orthogonalised momentum,
+    Keller Jordan 2024; Moonlight, Liu et al. 2025) for the 2-D weights inside the
+    transformer blocks, and AdamW for embeddings / output head and norms. Muon's update is
+    rescaled to AdamW's RMS (``adjust_lr_fn="match_rms_adamw"``, as in Moonlight) so the
+    same learning rate and weight decay carry over; ``muon_lr_scale`` multiplies it.
+    """
+    kind = c.get("optimizer", "adamw")
     seen = set()
-    for p in model.parameters():
+    hidden, embed, no_decay = [], [], []
+    for name, p in model.named_parameters():
         if not p.requires_grad or id(p) in seen:
             continue
         seen.add(id(p))
-        (decay if p.dim() >= 2 else no_decay).append(p)
-    groups = [
-        {"params": decay, "weight_decay": c["weight_decay"]},
-        {"params": no_decay, "weight_decay": 0.0},
-    ]
-    return torch.optim.AdamW(
-        groups,
+        if p.dim() < 2:
+            no_decay.append(p)
+        elif kind == "muon" and ".blocks." in f".{name}" and "embed" not in name:
+            hidden.append(p)
+        else:
+            embed.append(p)
+    adam_kwargs = dict(
         lr=c["learning_rate"],
         betas=(c["beta1"], c["beta2"]),
         eps=c.get("adam_eps", 1e-8),
         fused=device.type == "cuda",
     )
+    adam_groups = [
+        {"params": embed, "weight_decay": c["weight_decay"], "lr_scale": 1.0},
+        {"params": no_decay, "weight_decay": 0.0, "lr_scale": 1.0},
+    ]
+    if kind == "adamw":
+        return torch.optim.AdamW(adam_groups, **adam_kwargs)
+    if kind != "muon":
+        raise ValueError(f"Unknown optimizer: {kind}")
+    scale = float(c.get("muon_lr_scale", 1.0))
+    muon = torch.optim.Muon(
+        [{"params": hidden, "lr_scale": scale}],
+        lr=c["learning_rate"] * scale,
+        weight_decay=c["weight_decay"],
+        momentum=c.get("muon_momentum", 0.95),
+        nesterov=True,
+        adjust_lr_fn="match_rms_adamw",
+    )
+    return CombinedOptimizer([muon, torch.optim.AdamW(adam_groups, **adam_kwargs)])
 
 
 def grad_accum_steps(c: dict, world: int) -> int:
@@ -102,7 +163,7 @@ def unwrap(model: torch.nn.Module) -> torch.nn.Module:
     return raw._orig_mod if hasattr(raw, "_orig_mod") else raw
 
 
-def save_checkpoint(path: Path, model, optimizer, step: int, run_config: dict) -> None:
+def save_checkpoint(path: Path, model, optimizer, step: int, run_config: dict, **extra) -> None:
     raw = unwrap(model)
     tmp = path.with_suffix(".tmp")
     torch.save(
@@ -112,10 +173,45 @@ def save_checkpoint(path: Path, model, optimizer, step: int, run_config: dict) -
             "step": step,
             "run_config": run_config,
             "model_config": raw.cfg.to_dict(),
+            **extra,
         },
         tmp,
     )
     os.replace(tmp, path)  # never leave a half-written checkpoint behind
+
+
+def latest_checkpoint(out_dir: Path) -> Path | None:
+    """Newest resumable checkpoint (step-*.pt) in a run directory, if any."""
+    steps = sorted(Path(out_dir).glob("step-*.pt"))
+    return steps[-1] if steps else None
+
+
+class Deadline:
+    """Wall-clock budget shared by every rank (``deadline`` is a Unix timestamp)."""
+
+    def __init__(self, deadline: float | None):
+        self.deadline = deadline
+
+    def remaining(self) -> float:
+        return float("inf") if self.deadline is None else self.deadline - time.time()
+
+    def passed(self, d: Dist, margin: float = 0.0) -> bool:
+        """True on every rank once rank 0 sees less than ``margin`` seconds left."""
+        flag = torch.tensor([1.0 if self.remaining() < margin else 0.0], device=_dist_device(d))
+        if d.enabled:
+            dist.broadcast(flag, 0)
+        return bool(flag.item())
+
+
+def _dist_device(d: Dist) -> torch.device:
+    return torch.device(f"cuda:{d.local_rank}") if d.enabled else torch.device("cpu")
+
+
+def broadcast_int(value: int, d: Dist) -> int:
+    t = torch.tensor([value], dtype=torch.long, device=_dist_device(d))
+    if d.enabled:
+        dist.broadcast(t, 0)
+    return int(t.item())
 
 
 def prune_checkpoints(out_dir: Path, keep_last: int | None) -> None:

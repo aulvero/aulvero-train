@@ -14,9 +14,9 @@ French/English models from 50M to 900M parameters.
 | Finch | 85M | Tiny | 21 × 512 | 8 / 2 | 2,048 | [`finch-85m`](configs/finch-85m.yaml) |
 | Robin | 125M | Tiny | 27 × 576 | 9 / 3 | 2,048 | [`robin-125m`](configs/robin-125m.yaml) |
 | Lark | 160M | Small | 29 × 640 | 10 / 2 | 4,096 | [`lark-160m`](configs/lark-160m.yaml) |
-| Kestrel | 250M | Small | 26 × 896 | 14 / 2 | 4,096 | [`kestrel-250m`](configs/kestrel-250m.yaml) |
+| Kestrel | 250M | Small | 26 × 896 | 14 / 2 | 2,048 | [`kestrel-250m`](configs/kestrel-250m.yaml) |
 | Osprey | 350M | Small | 31 × 960 | 15 / 5 | 4,096 | [`osprey-350m`](configs/osprey-350m.yaml) |
-| Heron | 500M | Medium | 31 × 1152 | 18 / 6 | 4,096 | [`heron-500m`](configs/heron-500m.yaml) |
+| Heron | 500M | Medium | 31 × 1152 | 18 / 6 | 2,048 | [`heron-500m`](configs/heron-500m.yaml) |
 | Crane | 700M | Medium | 33 × 1344 | 21 / 7 | 4,096 | [`crane-700m`](configs/crane-700m.yaml) |
 | Condor | 900M | Medium | 33 × 1536 | 24 / 8 | 4,096 | [`condor-900m`](configs/condor-900m.yaml) |
 
@@ -44,9 +44,11 @@ Run `make help` for every target.
 ## Layout
 
 ```
-aulvero/          shared package: model, configs, data, chat format, LR schedules
+aulvero/          shared package: model, configs, data, chat format, LR schedules,
+                  KV-cache sampler (generate.py), verifiable rewards (rewards.py)
 pretrain/         pre-training entry point            -> Base models
-finetune/         supervised fine-tuning entry point  -> Instruct models
+finetune/         supervised fine-tuning entry point  -> SFT checkpoints
+posttrain/        DPO + GRPO, constitution, identity data -> Instruct models
 configs/          one file per model + defaults.yaml shared by all of them
 data/mixes/       pre-training data recipes (pretrain, code, pilot)
 data/sft/         fine-tuning data (example.jsonl shows the format)
@@ -65,8 +67,31 @@ git-ignored. Weights belong on Hugging Face, not in git.
    writes `checkpoints/<model>/pretrain/`.
 3. **Fine-tuning:** `finetune/sft.py` trains on chat data (ChatML format, loss on
    assistant turns only) and writes `checkpoints/<model>/sft/`.
-4. **Export:** `scripts/export_hf.py` writes a `Qwen3ForCausalLM`-compatible folder that
+4. **Preference tuning:** `posttrain/dpo.py` runs DPO with an NLL term (RPO) on
+   UltraFeedback, constitution-revised harmlessness pairs and French Orca pairs.
+5. **RL with verifiable rewards:** `posttrain/grpo.py` runs GRPO (token-level loss, k3 KL)
+   on IFEval-style constraints and GSM8K, with greedy evaluation before and after.
+6. **Export:** `scripts/export_hf.py` writes a `Qwen3ForCausalLM`-compatible folder that
    works with `transformers`, vLLM, llama.cpp and Ollama.
+
+Run v1 (kestrel-250m + heron-500m) uses `data/mixes/aulvero-v1.yaml` (15.7B tokens,
+built with `scripts/build_data.py`), the Muon optimizer for block matrices, a deadline-driven
+WSD schedule with a data anneal during decay, and `scripts/build_posttrain_data.py` for the
+SFT / preference / RL sets. [`posttrain/constitution.md`](posttrain/constitution.md) maps each
+stage to its counterpart in Anthropic's published methods.
+
+### Grid'5000 (larochette, AMD MI210)
+
+The standard larochette environment cannot run more than one RCCL process per node (HIP
+IPC fails), so jobs are **deploy** jobs on the `ubuntu2404-rocm` image, with a venv at
+`~/aulvero-venv-u24` (from `~/miniconda3/bin/python`, torch 2.13.0+rocm7.1).
+
+- `scripts/g5k/job_v1.sh`: the OAR job: deploys the nodes, then runs `run_v1.oar.sh`.
+- `scripts/g5k/run_v1.oar.sh`: stages data to node-local `/tmp`, splits nodes between the
+  small and medium model and runs `pipeline.sh` for each (pretrain → SFT → DPO → GRPO →
+  export → `~/aulvero-eval/run_eval.sh`), all within the job's walltime.
+- `scripts/g5k/rehearsal.sh`: the same pipeline in minutes, inside an existing job.
+- `scripts/g5k/autosubmit.sh`: keeps retrying the advance reservation until OAR accepts it.
 
 See the [training guide](https://aulvero.github.io/docs/training/) for details and
 [Architecture](https://aulvero.github.io/docs/architecture/) for the model design.

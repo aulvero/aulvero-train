@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -54,9 +55,82 @@ def iter_jsonl(paths):
                     yield row["text"]
 
 
+def token_dtype(path: str | Path) -> np.dtype:
+    """uint16 for files written by scripts/build_data.py (listed in a manifest.json next
+    to them), uint32 for the older scripts/pack_data.py output."""
+    manifest = Path(path).parent / "manifest.json"
+    if manifest.exists():
+        return np.dtype(json.loads(manifest.read_text()).get("dtype", "uint16"))
+    return np.dtype(np.uint32)
+
+
+def _to_device(a: np.ndarray, device: torch.device) -> torch.Tensor:
+    t = torch.from_numpy(a)
+    if device.type == "cuda":
+        return t.pin_memory().to(device, non_blocking=True)
+    return t.to(device)
+
+
+class MixtureDataset:
+    """Samples fixed-length windows from several token files with per-phase weights.
+
+    ``weights`` maps a phase name ("stable", "anneal", ...) to ``{source: weight}``.
+    Each sequence comes from one source, chosen at random with the current phase's
+    weights; the window start is uniform within that source. Call ``set_phase`` to
+    switch (the pre-training loop does it when the learning-rate decay starts).
+    """
+
+    def __init__(
+        self,
+        data_dir: str | Path,
+        weights: dict[str, dict[str, float]],
+        seq_len: int,
+        seed: int = 0,
+        split: str = "train",
+        phase: str = "stable",
+    ):
+        data_dir = Path(data_dir)
+        names = sorted({name for mix in weights.values() for name, w in mix.items() if w > 0})
+        self.seq_len = seq_len
+        self.rng = np.random.default_rng(seed)
+        self.data = {}
+        for name in names:
+            path = data_dir / (f"{name}.bin" if split == "train" else f"{name}.val.bin")
+            if not path.exists():
+                raise FileNotFoundError(f"{path} is missing (run scripts/build_data.py)")
+            arr = np.memmap(path, dtype=token_dtype(path), mode="r")
+            if len(arr) > seq_len + 1:
+                self.data[name] = arr
+        self.weights = {}
+        for phase_name, mix in weights.items():
+            items = [(n, float(w)) for n, w in mix.items() if w > 0 and n in self.data]
+            if not items:
+                raise ValueError(f"phase {phase_name!r} has no usable source")
+            total = sum(w for _, w in items)
+            self.weights[phase_name] = ([n for n, _ in items], np.array([w / total for _, w in items]))
+        self.set_phase(phase)
+
+    def set_phase(self, phase: str) -> None:
+        if phase not in self.weights:
+            raise ValueError(f"unknown data phase {phase!r}")
+        self.phase = phase
+
+    def batch(self, batch_size: int, device: torch.device):
+        names, probs = self.weights[self.phase]
+        picks = self.rng.choice(len(names), size=batch_size, p=probs)
+        x = np.empty((batch_size, self.seq_len), dtype=np.int64)
+        y = np.empty((batch_size, self.seq_len), dtype=np.int64)
+        for row, k in enumerate(picks):
+            arr = self.data[names[k]]
+            i = int(self.rng.integers(0, len(arr) - self.seq_len - 1))
+            window = np.asarray(arr[i : i + self.seq_len + 1], dtype=np.int64)
+            x[row], y[row] = window[:-1], window[1:]
+        return _to_device(x, device), _to_device(y, device)
+
+
 class TokenBinDataset:
     def __init__(self, path: str, seq_len: int, seed: int = 0):
-        self.data = np.memmap(path, dtype=np.uint32, mode="r")
+        self.data = np.memmap(path, dtype=token_dtype(path), mode="r")
         self.seq_len = seq_len
         self.rng = np.random.default_rng(seed)
         if len(self.data) <= seq_len + 1:

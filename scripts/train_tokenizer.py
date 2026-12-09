@@ -36,7 +36,11 @@ def main():
 
     tok = Tokenizer(models.BPE(unk_token="<unk>"))
     tok.normalizer = normalizers.NFC()
-    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    # Numbers are split into single digits (Llama 3, SmolLM, DeepSeek): it helps small
+    # models with arithmetic and keeps the vocabulary for words.
+    tok.pre_tokenizer = pre_tokenizers.Sequence(
+        [pre_tokenizers.Digits(individual_digits=True), pre_tokenizers.ByteLevel(add_prefix_space=False)]
+    )
     tok.decoder = decoders.ByteLevel()
     special = BASE_SPECIAL + CHAT_SPECIAL_TOKENS + CODE_SPECIAL
     trainer = trainers.BpeTrainer(

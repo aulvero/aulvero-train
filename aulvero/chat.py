@@ -115,3 +115,83 @@ class SFTDataset:
             x[row, :n] = torch.tensor(ids[:-1])
             y[row, :n] = torch.tensor(labels[1:])
         return x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+
+
+class PackedSFTDataset:
+    """Pre-tokenised conversations (``scripts/build_posttrain_data.py``) packed into rows.
+
+    Whole conversations are packed greedily into rows of ``seq_len + 1`` tokens (no
+    conversation is split; longer ones were truncated when the file was built), so every
+    batch has the same shape (good for ``torch.compile``) and little padding. Labels are
+    the next token where it belongs to an assistant reply, IGNORE_INDEX elsewhere. Rows are
+    re-packed with a new shuffle each epoch and dealt round-robin to the ranks.
+    """
+
+    def __init__(self, path, seq_len: int, pad_id: int, seed: int = 0, rank: int = 0, world: int = 1):
+        import numpy as np
+
+        data = np.load(path)
+        self.tokens, self.mask, self.offsets = data["tokens"], data["mask"], data["offsets"]
+        self.seq_len, self.pad_id, self.seed = seq_len, pad_id, seed
+        self.rank, self.world = rank, world
+        self.epoch, self.cursor = 0, 0
+        self.rows = self._pack(0)
+
+    def __len__(self) -> int:
+        """Rows per epoch for this rank."""
+        return len(self.rows)
+
+    @property
+    def n_conversations(self) -> int:
+        return len(self.offsets) - 1
+
+    def _pack(self, epoch: int) -> list[list[int]]:
+        import numpy as np
+
+        order = np.random.default_rng(self.seed + epoch).permutation(self.n_conversations)
+        lengths = np.diff(self.offsets)
+        rows, current, used = [], [], 0
+        width = self.seq_len + 1
+        for i in order:
+            n = int(min(lengths[i], width))
+            if used + n > width and current:
+                rows.append(current)
+                current, used = [], 0
+            current.append(int(i))
+            used += n
+        if current:
+            rows.append(current)
+        return rows[self.rank :: self.world]
+
+    def _row(self, convs: list[int]):
+        import numpy as np
+
+        width = self.seq_len + 1
+        ids = np.full(width, self.pad_id, dtype=np.int64)
+        learn = np.zeros(width, dtype=np.bool_)
+        pos = 0
+        for i in convs:
+            a, b = int(self.offsets[i]), int(self.offsets[i + 1])
+            n = min(b - a, width - pos)
+            ids[pos : pos + n] = self.tokens[a : a + n]
+            learn[pos : pos + n] = self.mask[a : a + n]
+            pos += n
+        labels = np.where(learn[1:], ids[1:], IGNORE_INDEX)
+        return ids[:-1], labels
+
+    def batch(self, batch_size: int, device: torch.device):
+        import numpy as np
+
+        xs, ys = [], []
+        for _ in range(batch_size):
+            if self.cursor >= len(self.rows):
+                self.epoch += 1
+                self.cursor = 0
+                self.rows = self._pack(self.epoch)
+            x, y = self._row(self.rows[self.cursor])
+            self.cursor += 1
+            xs.append(x)
+            ys.append(y)
+        x = torch.from_numpy(np.stack(xs))
+        y = torch.from_numpy(np.stack(ys))
+        return x.to(device, non_blocking=True), y.to(device, non_blocking=True)
