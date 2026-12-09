@@ -1,0 +1,112 @@
+# Aulvero v1 pre-training data (built by scripts/build_data.py).
+#
+# One token file per source (uint16, <bos> doc <eos> ...). The trainer samples sequences
+# from the sources with per-phase weights (see configs/defaults.yaml: pretrain.mixture):
+# a "stable" mix for the warmup + stable part of the WSD schedule and an "anneal" mix,
+# richer in maths, code, encyclopaedic and chat data, for the decay (as in SmolLM2/3,
+# MiniCPM, OLMo 2). target_tokens is the number of *unique* tokens stored per source:
+# the 250M model sees ~1 epoch of the whole set, the 500M model a bit less.
+#
+# Sources were chosen for quality per token (classifier-filtered web, textbooks, edu code):
+#   FineWeb-Edu, DCLM-baseline, FineWeb2-HQ (French), Wikipedia, Stack-Edu (Common Pile),
+#   Python-Edu, FineMath, Cosmopedia v2, OpenCoder annealing corpus, SmolTalk + Luth (chat).
+# Review each dataset card and licence before any commercial use.
+
+tokenizer:
+  vocab_size: 49152
+  sample_chars: 1.6e9          # characters used to train the BPE tokenizer
+  output: artifacts/tokenizer
+
+sources:
+  fwedu:
+    repo: HuggingFaceFW/fineweb-edu
+    files: sample/100BT/*.parquet
+    text_field: text
+    target_tokens: 4.7e9
+    tokenizer_share: 0.24
+  dclm:
+    repo: mlfoundations/dclm-baseline-1.0-parquet
+    files: filtered/*/*/processed_data/global-shard_0[1-3]_of_10/*/*.parquet
+    text_field: text
+    target_tokens: 1.6e9
+    tokenizer_share: 0.07
+  fr_web:
+    repo: epfml/FineWeb2-HQ
+    files: fra_Latn/*.parquet
+    text_field: text
+    target_tokens: 3.6e9
+    tokenizer_share: 0.30
+  wiki_en:
+    repo: wikimedia/wikipedia
+    files: 20231101.en/*.parquet
+    text_field: text
+    min_chars: 500
+    target_tokens: 0.35e9
+    tokenizer_share: 0.02
+  wiki_fr:
+    repo: wikimedia/wikipedia
+    files: 20231101.fr/*.parquet
+    text_field: text
+    min_chars: 500
+    target_tokens: 0.35e9
+    tokenizer_share: 0.05
+  code_edu:
+    repo: common-pile/stackv2_edu_filtered
+    files: "*.json.gz"
+    format: jsonl
+    kind: code
+    text_field: text
+    min_int_score: 3
+    target_tokens: 1.6e9
+    tokenizer_share: 0.15
+  python_edu:
+    repo: Avelina/python-edu
+    files: data/*.parquet
+    kind: code
+    text_field: text
+    min_int_score: 3
+    target_tokens: 0.5e9
+    tokenizer_share: 0.04
+  finemath3:
+    repo: HuggingFaceTB/finemath
+    files: finemath-3plus/*.parquet
+    text_field: text
+    target_tokens: 0.8e9
+    tokenizer_share: 0.07
+  finemath4:
+    repo: HuggingFaceTB/finemath
+    files: finemath-4plus/*.parquet
+    text_field: text
+    target_tokens: 0.45e9
+    tokenizer_share: 0.0
+  cosmo:
+    repo: HuggingFaceTB/smollm-corpus
+    files: cosmopedia-v2/*.parquet
+    text_field: text
+    target_tokens: 0.9e9
+    tokenizer_share: 0.03
+  code_anneal:
+    repo: OpenCoder-LLM/opc-annealing-corpus
+    files: "{algorithmic_corpus,synthetic_code_snippet}/*.jsonl"
+    format: jsonl
+    kind: code
+    text_field: text
+    target_tokens: 0.25e9
+    tokenizer_share: 0.0
+  chat:
+    # Instruction data in the ChatML format for the anneal phase (mid-training).
+    kind: chat
+    parts:
+      - {repo: HuggingFaceTB/smol-smoltalk, files: data/train-*.parquet}
+    text_field: messages
+    target_tokens: 0.35e9
+    tokenizer_share: 0.03
+  chat_fr:
+    # French instruction data (Luth-SFT: native French + translated Tulu 3 / OpenHermes).
+    kind: chat
+    parts:
+      - {repo: kurakurai/luth-sft, files: "data/luth_{smoltalk2,croissantllm,scholar,tulu3_persona_instruct,tulu3_persona_math,aya_dataset}-*.parquet"}
+      - {repo: kurakurai/luth-sft, files: data/luth_openhermes-00000-of-00002.parquet}
+    text_field: messages
+    target_tokens: 0.25e9
+    tokenizer_share: 0.0

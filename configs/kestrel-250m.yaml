@@ -1,11 +1,12 @@
 # Kestrel 250M · Small tier
-# Planned budget: 47,500 steps x 524,288 tokens = 24.9B tokens.
-# With the WSD schedule you can extend a run later by raising max_steps and resuming
-# from a checkpoint taken before the decay phase.
+# Run v1 (Grid'5000 larochette, 3 nodes x 4 MI210): ~10.5 h, ~15B tokens, sequence 2048.
+# The step count comes from the time budget (pretrain/train.py --deadline); max_steps is
+# only the fallback without a deadline. global_batch_tokens = 16 x 2048 x 12 GPUs x 2.
+# With the WSD schedule a run can be extended later from pre-decay.pt.
 
 model:
   name: kestrel-250m
-  max_seq_len: 4096
+  max_seq_len: 2048
   n_layers: 26
   d_model: 896
   n_heads: 14
@@ -13,8 +14,8 @@ model:
   d_ff: 2304
 
 pretrain:
-  seq_len: 4096
-  micro_batch_size: 8         # per GPU; lower it if you run out of memory
-  global_batch_tokens: 524288  # gradient accumulation is derived from this
-  max_steps: 47500
-  learning_rate: 0.0006
+  seq_len: 2048
+  micro_batch_size: 16        # per GPU (37 GB peak on a 64 GB MI210)
+  global_batch_tokens: 786432  # gradient accumulation is derived from this
+  max_steps: 20000
+  learning_rate: 0.002
