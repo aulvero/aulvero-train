@@ -25,8 +25,15 @@ mkdir -p "$RUN_ROOT" "$CKPT_ROOT" "$EXPORT_ROOT"
 exec > >(tee -a "$RUN_ROOT/job.log") 2>&1
 
 mapfile -t NODES < <(sort -u "$OAR_NODEFILE")
-# 7 nodes -> 3 small + 4 medium; fewer nodes keep roughly the same 3:4 split.
-SMALL_NODES="${SMALL_NODES:-$(( ${#NODES[@]} >= 2 ? (${#NODES[@]} * 3 + 3) / 7 : 1 ))}"
+# Pre-training needs global_batch_tokens divisible by micro_batch*seq_len*GPUs (4 GPUs a node):
+# Heron-500M works on 1, 2, 4 or 8 nodes, Kestrel-250M on 1, 2, 3 or 6. The medium group gets
+# the largest power of two below the node count, the small group the rest:
+# 7 -> 3+4, 6 -> 2+4, 5 -> 1+4, 4 -> 2+2, 3 -> 1+2, 2 -> 1+1, 1 -> small only.
+if [[ -z "${SMALL_NODES:-}" ]]; then
+  medium_n=1
+  while (( medium_n * 2 <= ${#NODES[@]} - 1 )); do medium_n=$((medium_n * 2)); done
+  SMALL_NODES=$(( ${#NODES[@]} >= 2 ? ${#NODES[@]} - medium_n : 1 ))
+fi
 SMALL_MODEL="${SMALL_MODEL:-kestrel-250m}"
 MEDIUM_MODEL="${MEDIUM_MODEL:-heron-500m}"
 SMALL=("${NODES[@]:0:$SMALL_NODES}")

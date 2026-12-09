@@ -25,7 +25,10 @@ while (( $(date +%s) < give_up )); do
       -r "$START" -n "$NAME" \
       -O "$HOME/aulvero-logs/$NAME.%jobid%.out" -E "$HOME/aulvero-logs/$NAME.%jobid%.err" "$SCRIPT" 2>&1)
     echo "[$(date '+%F %T')] host=$hosts: $(echo "$out" | tail -n 2 | tr '\n' ' ')"
-    if echo "$out" | grep -q "OAR_JOB_ID="; then echo "submitted with $hosts nodes"; exit 0; fi
+    # OAR prints OAR_JOB_ID= before validating an advance reservation; only "--> OK" means accepted.
+    if echo "$out" | grep -q "OAR_JOB_ID=" && ! echo "$out" | grep -q -- "--> KO"; then
+      echo "submitted with $hosts nodes"; exit 0
+    fi
     echo "$out" | grep -q "more than 2 waiting reservations" && break  # not yet: retry later
   done
   sleep "$RETRY_S"
