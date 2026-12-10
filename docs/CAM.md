@@ -1,7 +1,12 @@
 # CAM — Continuous Autonomous Model
 
-*Design draft, 10 Dec 2026. Nothing here is built yet. Work starts after the Aulvero 1
-release (Heron-1-500M, Kestrel-1-250M).*
+*Design, 10 Dec 2026. The loop is built and tested end to end on a tiny model:*
+- *`aulvero-cam`: the supervisor, the gate and the switches;*
+- *`aulvero live` in `aulvero-agent`: the practice;*
+- *this repo's `posttrain/grpo.py`: the nightly update.*
+
+*It starts with Kestrel-1-250M once the Aulvero 1 run (11–14 Dec) is done:
+`aulvero-cam/scripts/bootstrap.sh`.*
 
 ## The idea
 
@@ -53,7 +58,7 @@ the frozen baseline CAM has to beat.
              pass → becomes the live model      fail → thrown away (rollback)
 ```
 
-### 1. The live loop (in `aulvero-agent`, e.g. `aulvero live`)
+### 1. The live loop (`aulvero live` in `aulvero-agent`)
 
 - A process that never exits. A heartbeat wakes it every few minutes.
 - **State on disk:** goal queue, memory notes, an episode log (task, actions, result,
