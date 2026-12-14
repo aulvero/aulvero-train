@@ -13,6 +13,13 @@ finishes just before the deadline; the estimate is refreshed during the stable p
 frozen once the decay starts. When ``pretrain.mixture`` has an ``anneal`` phase, the data
 mix switches to it at the start of the decay, and ``pre-decay.pt`` is saved so the stable
 phase can be continued later.
+
+Continue the stable phase of an earlier run (e.g. on new data) with
+``--extend-from <run>/pretrain/pre-decay.pt --deadline <t>``: weights, optimizer state and
+step count come from that checkpoint, but its frozen schedule is dropped, so the loop
+re-measures its speed and places a new decay at the end of this window. It only applies to a
+fresh output directory; once this run has its own step-*.pt, ``--resume auto`` takes over
+(so a restart in the middle of the new decay keeps that decay).
 """
 
 from __future__ import annotations
@@ -109,6 +116,10 @@ def main() -> None:
     ap.add_argument("--deadline", type=float, help="Unix time by which final.pt must be written")
     ap.add_argument("--data-dir", help="override pretrain.data_dir (e.g. a node-local copy)")
     ap.add_argument("--out-dir", help="override pretrain.out_dir")
+    ap.add_argument(
+        "--extend-from",
+        help="checkpoint whose stable phase to continue with a new schedule (needs --deadline or --max-steps)",
+    )
     ap.add_argument("--set", action="append", default=[], help="override pretrain.KEY=VALUE (YAML value)")
     args = ap.parse_args()
 
@@ -149,6 +160,11 @@ def main() -> None:
             return
         found = latest_checkpoint(out)
         resume = str(found) if found else None
+    extending = bool(args.extend_from) and not latest_checkpoint(out) and not (out / "final.pt").exists()
+    if extending:
+        if not (args.deadline or args.max_steps):
+            raise SystemExit("--extend-from needs --deadline or --max-steps to place the new decay")
+        resume = args.extend_from
     start, max_steps, frozen = 0, int(c["max_steps"]), False
     if resume:
         ck = torch.load(resume, map_location=device, weights_only=False)
@@ -157,8 +173,14 @@ def main() -> None:
         start = ck["step"] + 1
         max_steps = int(ck.get("max_steps", max_steps))
         frozen = bool(ck.get("schedule_frozen", False))
+        if extending:
+            # New schedule: stay in the stable phase until the deadline calibration (or
+            # --max-steps) sets where the decay goes.
+            frozen = False
+            max_steps = args.max_steps if args.max_steps else start + 10**9
         if d.main:
-            print(f"Resumed from {resume} at step {start} (max_steps={max_steps}, frozen={frozen})")
+            what = "Extending the stable phase of" if extending else "Resumed from"
+            print(f"{what} {resume} at step {start} (max_steps={max_steps}, frozen={frozen})")
         del ck
     seed_everything(c["seed"] + 1000 * d.rank + start)
 

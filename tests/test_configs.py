@@ -32,7 +32,9 @@ def test_config_loads(path):
     run = load_run_config(path)
     cfg = load_model_config(path)
     p = run["pretrain"]
-    assert cfg.name == path.stem
+    # A variant of a model's config (e.g. heron-500m-1node.yaml: same model, other batch
+    # layout) keeps the model's name so checkpoints and exports keep theirs.
+    assert path.stem == cfg.name or path.stem.startswith(cfg.name + "-")
     assert p["seq_len"] <= cfg.max_seq_len
     assert grad_accum_steps(p, world=1) >= 1
     assert "{name}" not in p["out_dir"] and cfg.name in p["out_dir"]

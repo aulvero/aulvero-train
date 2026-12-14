@@ -40,10 +40,19 @@ if ! "$VENV/bin/python" -c "import torch; f = torch.compile(lambda x: (x * 2).si
 fi
 
 # ---- data on the local SSD
+df -h /tmp | tail -1
 LOCAL_DATA=/tmp/aulvero-data
-mkdir -p "$LOCAL_DATA" && rsync -aL "$HOME/aulvero-data/aulvero-v1/" "$LOCAL_DATA/" \
-  || { echo "data staging failed"; exit 1; }
-echo "[$(date '+%F %T')] data staged: $(du -sh "$LOCAL_DATA" | cut -f1)"
+if (( $(df --output=avail -k /tmp | tail -1) > 40 * 1024 * 1024 )) \
+   && mkdir -p "$LOCAL_DATA" && rsync -aL "$HOME/aulvero-data/aulvero-v1/" "$LOCAL_DATA/"; then
+  echo "[$(date '+%F %T')] data staged: $(du -sh "$LOCAL_DATA" | cut -f1)"
+else
+  echo "[$(date '+%F %T')] /tmp too small or staging failed: reading the data from the home NFS"
+  rm -rf "$LOCAL_DATA"
+  LOCAL_DATA="$HOME/aulvero-data/aulvero-v1"
+fi
+# For later runs: can this node pull data straight from the Luxembourg home?
+ssh -o BatchMode=yes -o ConnectTimeout=15 luxembourg.grid5000.fr true \
+  && echo "inter-site ssh to Luxembourg: ok" || echo "inter-site ssh to Luxembourg: FAILED"
 
 # ---- the v1 checkpoint becomes the newest step-*.pt, so --resume auto continues from it
 export CKPT_ROOT="$HOME/aulvero-runs/$RUN/checkpoints"

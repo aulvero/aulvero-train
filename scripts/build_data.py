@@ -85,7 +85,10 @@ def source_files(src: dict) -> list[tuple[str, str]]:
         pairs.extend((part["repo"], f) for f in files)
     if src.get("parts"):
         return pairs  # chat parts are small: take them all, in order
-    return spread_order(pairs)
+    # skip_files: drop the first N files of the spread order, i.e. the files an earlier mix
+    # with the same repo/pattern already used (its manifest "files" count), so a new mix
+    # only adds unseen documents. Valid while the repo's file list is unchanged.
+    return spread_order(pairs)[int(src.get("skip_files", 0)) :]
 
 
 def spread_order(items: list) -> list:

@@ -1,0 +1,91 @@
+# Aulvero v2 pre-training data: NEW documents only, to read on top of aulvero-v1.
+#
+# Every source uses the same repo and file pattern as data/mixes/aulvero-v1.yaml and skips the
+# files v1 already tokenised (skip_files = the "files" count in v1's manifest), so nothing here
+# was seen by Heron v1. Repos were checked unchanged since before the v1 build (2026-12-08), so
+# the file order is the same. Sources are suffixed _b; the v1 files are linked next to them in
+# data/packed/aulvero-v2 and the mixture weights split between old and new. ~41.5B tokens (83 GB).
+#
+#   python scripts/build_data.py --config data/mixes/aulvero-v2-new.yaml --stage tokenize \
+#       --output-dir data/packed/aulvero-v2-new --workdir /tmp/aulvero-build --workers 60
+
+tokenizer:
+  vocab_size: 49152
+  output: artifacts/tokenizer   # the v1 tokenizer, unchanged
+
+sources:
+  fwedu_b:
+    repo: HuggingFaceFW/fineweb-edu
+    files: sample/100BT/*.parquet
+    text_field: text
+    target_tokens: 13000000000.0
+    skip_files: 7
+  dclm_b:
+    repo: mlfoundations/dclm-baseline-1.0-parquet
+    files: filtered/*/*/processed_data/global-shard_0[1-3]_of_10/*/*.parquet
+    text_field: text
+    target_tokens: 4000000000.0
+    skip_files: 22
+  fr_web_b:
+    repo: epfml/FineWeb2-HQ
+    files: fra_Latn/*.parquet
+    text_field: text
+    target_tokens: 10000000000.0
+    skip_files: 59
+  wiki_en_b:
+    repo: wikimedia/wikipedia
+    files: 20231101.en/*.parquet
+    text_field: text
+    min_chars: 500
+    target_tokens: 1000000000.0
+    skip_files: 3
+  wiki_fr_b:
+    repo: wikimedia/wikipedia
+    files: 20231101.fr/*.parquet
+    text_field: text
+    min_chars: 500
+    target_tokens: 1000000000.0
+    skip_files: 2
+  code_edu_b:
+    repo: common-pile/stackv2_edu_filtered
+    files: '*.json.gz'
+    format: jsonl
+    kind: code
+    text_field: text
+    min_int_score: 3
+    target_tokens: 4500000000.0
+    skip_files: 7
+  python_edu_b:
+    repo: Avelina/python-edu
+    files: data/*.parquet
+    kind: code
+    text_field: text
+    min_int_score: 3
+    target_tokens: 1200000000.0
+    skip_files: 4
+  finemath3_b:
+    repo: HuggingFaceTB/finemath
+    files: finemath-3plus/*.parquet
+    text_field: text
+    target_tokens: 2500000000.0
+    skip_files: 4
+  finemath4_b:
+    repo: HuggingFaceTB/finemath
+    files: finemath-4plus/*.parquet
+    text_field: text
+    target_tokens: 1500000000.0
+    skip_files: 4
+  cosmo_b:
+    repo: HuggingFaceTB/smollm-corpus
+    files: cosmopedia-v2/*.parquet
+    text_field: text
+    target_tokens: 2000000000.0
+    skip_files: 4
+  code_anneal_b:
+    repo: OpenCoder-LLM/opc-annealing-corpus
+    files: '{algorithmic_corpus,synthetic_code_snippet}/*.jsonl'
+    format: jsonl
+    kind: code
+    text_field: text
+    target_tokens: 800000000.0
+    skip_files: 15

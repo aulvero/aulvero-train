@@ -1,0 +1,41 @@
+# Heron 500M v2: continue v1's stable phase on NEW text, one 4-GPU node (Lille chicoree, 4 x H200).
+#
+# Starts from v1's pre-decay.pt (step ~39.5k, before the decay) with pretrain/train.py
+# --extend-from, reads data/packed/aulvero-v2 (v1 files + ~41.5B unseen tokens from
+# data/mixes/aulvero-v2-new.yaml, linked by scripts/assemble_v2_data.py), and places a new
+# WSD decay at the end of the reservation. Each source family keeps its v1 weight; inside a
+# family the new (_b) files get twice the weight per token of the old ones, which v1 already
+# read ~3 times. Batch sizes are v1's (as heron-500m-1node.yaml).
+
+model:
+  name: heron-500m
+  max_seq_len: 2048
+  n_layers: 31
+  d_model: 1152
+  n_heads: 18
+  n_kv_heads: 6
+  d_ff: 3072
+
+pretrain:
+  data_dir: data/packed/aulvero-v2
+  mixture:
+    stable: {fwedu: 0.0521, fwedu_b: 0.2879, dclm: 0.0183, dclm_b: 0.0917, fr_web: 0.0381, fr_web_b: 0.2119, wiki_en: 0.003, wiki_en_b: 0.017, wiki_fr: 0.003, wiki_fr_b: 0.017, code_edu: 0.0166, code_edu_b: 0.0934, python_edu: 0.0052, python_edu_b: 0.0248, finemath3: 0.0083, finemath3_b: 0.0517, cosmo: 0.011, cosmo_b: 0.049}
+    anneal: {fwedu: 0.0276, fwedu_b: 0.1524, dclm: 0.0067, dclm_b: 0.0333, fr_web: 0.0305, fr_web_b: 0.1695, wiki_en: 0.0045, wiki_en_b: 0.0255, wiki_fr: 0.006, wiki_fr_b: 0.034, code_edu: 0.0121, code_edu_b: 0.0679, python_edu: 0.0069, python_edu_b: 0.0331, finemath3: 0.0041, finemath3_b: 0.0259, finemath4: 0.013, finemath4_b: 0.087, cosmo: 0.011, cosmo_b: 0.049, code_anneal: 0.0081, code_anneal_b: 0.0519, chat: 0.08, chat_fr: 0.06}
+  seq_len: 2048
+  micro_batch_size: 8
+  global_batch_tokens: 1048576
+  max_steps: 20000
+  learning_rate: 0.0015
+
+finetune:
+  micro_batch_size: 8
+  grad_accum_steps: 8         # 256 rows/step on 4 GPUs, as v1 on 16
+  epochs: 2
+
+preference:
+  grad_accum_steps: 8         # 128 pairs/step on 4 GPUs, as v1 on 16
+  epochs: 2
+
+rl:
+  prompts_per_rank: 64        # 256 prompts/step on 4 ranks, as v1 on 16
+  max_steps: 200
