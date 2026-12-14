@@ -99,10 +99,38 @@ A candidate becomes the live model only if, on fixed tests it never trains on:
 Otherwise the candidate is thrown away and the live model stays. Every version is kept with
 its parent and its scores, so any of them can be restored.
 
+### 5. The harness track (the agent improves, not only the weights)
+
+The agent is the model plus its **harness**: system prompt, knobs, skills loaded on demand
+and middleware (code that checks and fixes answers). For a 500M model the harness matters as
+much as the weights, so CAM improves it too, on nights when the weights did not change
+(`cam/harness_track.py`, from the Harness2 paper's propose–probe–compose idea):
+
+1. **Probe.** The live harness answers practice tasks (`aulvero bench`). Each answer has a
+   trace: arithmetic slips, missed formatting rules, no final answer, loops.
+2. **Propose.** Failure counts suggest one-edit candidates, in two scopes: *how the agent
+   works* (a middleware switch, a knob) and *what the tasks need* (a skill, worked examples
+   taken only from verified episodes, never from gate tasks).
+3. **Compose.** Candidates that win clearly more tasks than they lose are merged and probed
+   together.
+4. **Gate.** The same McNemar gate as the weights, on the held-out tasks. A new harness goes
+   live only with a significant gain and no regression, safety included.
+5. **Reflect.** Each edit's verdict (helped, hurt, no effect, confounded) goes into
+   `harness_library/` and steers the next proposals. An edit that hurt twice is banned.
+
+Two links between the tracks: a weight candidate is also gated **inside the live harness**
+(the agent people use must not get worse), and only one track changes per night. Harness
+versions live in `harnesses/hNNNN/` with their parent; `cam harness rollback` restores one.
+The live harness is published to the exchange, where `aulvero` picks it up.
+
+Lesson from the first runs: a small model copies templates literally ("The answer is N"), so
+skills teach with one real worked example, and anything checkable is middleware, not prose.
+
 ## Safety rules (from day one)
 
 - **The model cannot touch its graders.** Tests, the gate, its evals and the training code
   are outside the sandbox. Otherwise "improving" becomes cheating the tests.
+  The harness track follows the same rule: proposals never see gate tasks or their answers.
 - **Sandbox:** no network except read-only allowlisted APIs (Wikipedia, Wikidata). No
   access to the host machine.
 - **Goals stay inside the catalogue.**

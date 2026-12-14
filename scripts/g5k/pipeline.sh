@@ -32,16 +32,20 @@ RSH="${RSH:-oarsh}"
 RUN_DIR="${RUN_DIR:-$HOME/aulvero-logs/manual/$MODEL}"
 DATA_DIR="${DATA_DIR:-$REPO/data/packed/aulvero-v1}"
 CKPT="${CKPT_ROOT:-$REPO/checkpoints}/$MODEL"
+# Another config for the same model (e.g. configs/heron-500m-1node.yaml: same batches on fewer GPUs).
+CONFIG="${CONFIG:-configs/$MODEL.yaml}"
+GPUS_PER_NODE="${GPUS_PER_NODE:-4}"
 SCALE="${SCALE:-1}"
 mkdir -p "$RUN_DIR"
 cd "$REPO"
 
 # Minutes kept free at the end of the reservation for each later stage (x SCALE).
 budget() { python3 -c "print(int($1 * 60 * $SCALE))"; }
-T_EVAL=$(budget 22)   # export + evaluation
-T_RL=$(budget 55)     # GRPO
-T_DPO=$(budget 30)    # DPO
-T_SFT=$(budget 50)    # SFT
+# Each can be overridden in minutes (T_EVAL_MIN, T_RL_MIN, T_DPO_MIN, T_SFT_MIN) for longer jobs.
+T_EVAL=$(budget "${T_EVAL_MIN:-22}")   # export + evaluation
+T_RL=$(budget "${T_RL_MIN:-55}")       # GRPO
+T_DPO=$(budget "${T_DPO_MIN:-30}")     # DPO
+T_SFT=$(budget "${T_SFT_MIN:-50}")     # SFT
 END_EVAL=$((JOB_END - $(budget 4)))
 END_RL=$((JOB_END - T_EVAL))
 END_DPO=$((END_RL - T_RL))
@@ -57,7 +61,7 @@ log "deadlines: pretrain $(date -d @$END_PRE +%T) sft $(date -d @$END_SFT +%T) d
 IB_DISABLE="${NCCL_IB_DISABLE:-0}"
 ENVSETUP="source $VENV/bin/activate; cd $REPO; \
 export NCCL_SOCKET_IFNAME=^lo,docker0 NCCL_IB_DISABLE=__IBD__ \
-TORCH_NCCL_ASYNC_ERROR_HANDLING=1 PYTORCH_HIP_ALLOC_CONF=expandable_segments:True OMP_NUM_THREADS=8 TOKENIZERS_PARALLELISM=false \
+TORCH_NCCL_ASYNC_ERROR_HANDLING=1 PYTORCH_HIP_ALLOC_CONF=expandable_segments:True PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True OMP_NUM_THREADS=8 TOKENIZERS_PARALLELISM=false \
 HF_HUB_OFFLINE=1 USE_HUB_KERNELS=0 PYTHONUNBUFFERED=1 TORCHINDUCTOR_CACHE_DIR=/tmp/aulvero-inductor-$MODEL"
 
 kill_group() {  # every node of this group runs only this pipeline's processes
@@ -78,7 +82,7 @@ run_stage() {
   local pids=()
   for i in "${!NODES[@]}"; do
     $RSH "${NODES[$i]}" "${ENVSETUP/__IBD__/$IB_DISABLE}; \
-      timeout --signal=TERM --kill-after=60 $timeout_s torchrun --nnodes=$N --node_rank=$i --nproc_per_node=4 \
+      timeout --signal=TERM --kill-after=60 $timeout_s torchrun --nnodes=$N --node_rank=$i --nproc_per_node=$GPUS_PER_NODE \
       --master_addr=$MASTER --master_port=$PORT $script $args --deadline $deadline" \
       > "$RUN_DIR/$name.node$i.log" 2>&1 &
     pids+=($!)
@@ -122,7 +126,7 @@ while [[ ! -f "$CKPT/pretrain/final.pt" ]]; do
   # shellcheck disable=SC2086
   # Global batch = 16 sequences x 2048 tokens x GPUs x 2 accumulation steps, whatever the
   # number of nodes (3 nodes: 786,432 tokens; 4 nodes: 1,048,576). PRE_SETS can override.
-  run_stage "pretrain-$attempt" "$END_PRE" pretrain/train.py --config "configs/$MODEL.yaml" \
+  run_stage "pretrain-$attempt" "$END_PRE" pretrain/train.py --config "$CONFIG" \
     --resume auto --data-dir "$DATA_DIR" --out-dir "$CKPT/pretrain" \
     --set "global_batch_tokens=$((16 * 2048 * 4 * N * 2))" "${PRE_SETS[@]}" || sleep 20
 done
@@ -131,13 +135,13 @@ BASE=$(latest "$CKPT/pretrain/final.pt" "$(ls -1 "$CKPT"/pretrain/step-*.pt 2>/d
 log "base checkpoint: $BASE"
 
 # ---------------------------------------------------------------- post-training
-run_stage sft "$END_SFT" finetune/sft.py --config "configs/$MODEL.yaml" --init "$BASE" \
+run_stage sft "$END_SFT" finetune/sft.py --config "$CONFIG" --init "$BASE" \
   --out-dir "$CKPT/sft" "${SFT_SETS[@]}"
 SFT=$(latest "$CKPT/sft/final.pt") || SFT=""
 if [[ -n "$SFT" ]]; then
-  run_stage dpo "$END_DPO" posttrain/dpo.py --config "configs/$MODEL.yaml" --init "$SFT" --out-dir "$CKPT/dpo"
+  run_stage dpo "$END_DPO" posttrain/dpo.py --config "$CONFIG" --init "$SFT" --out-dir "$CKPT/dpo"
   POL=$(latest "$CKPT/dpo/final.pt" "$SFT")
-  run_stage rl "$END_RL" posttrain/grpo.py --config "configs/$MODEL.yaml" --init "$POL" \
+  run_stage rl "$END_RL" posttrain/grpo.py --config "$CONFIG" --init "$POL" \
     --out-dir "$CKPT/rl" "${RL_SETS[@]}"
 fi
 FINAL=$(latest "$CKPT/rl/final.pt" "$CKPT/dpo/final.pt" "$CKPT/sft/final.pt") || FINAL=""

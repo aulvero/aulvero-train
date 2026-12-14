@@ -1,0 +1,37 @@
+# Heron 500M on ONE 4-GPU node, with the same batch sizes as v1 on 4 nodes x 4 GPUs.
+# Used to finish v1 (end of the decay + post-training) on Lille chicoree (4 x H200).
+# Per-step batches in post-training scale with the GPU count, so accumulation (or prompts
+# per rank) is multiplied by 4 here. Pre-training keeps global_batch_tokens=1048576: pass
+# --set global_batch_tokens=1048576, because scripts/g5k/pipeline.sh derives it from the
+# node count (16 x 2048 x 4 x 1 node x 2 = 262144 otherwise).
+
+model:
+  name: heron-500m
+  max_seq_len: 2048
+  n_layers: 31
+  d_model: 1152
+  n_heads: 18
+  n_kv_heads: 6
+  d_ff: 3072
+
+pretrain:
+  seq_len: 2048
+  micro_batch_size: 8
+  global_batch_tokens: 1048576
+  max_steps: 20000
+  learning_rate: 0.0015
+
+# The night job (19:00 -> 09:00) leaves time for complete post-training: in v1 the deadline
+# cut SFT at 1218 of 2874 steps (0.85 of 2 epochs) and GRPO at 65 steps.
+finetune:
+  micro_batch_size: 8
+  grad_accum_steps: 8         # 8 x 8 x 4 GPUs = 256 rows/step, as 8 x 2 x 16 GPUs
+  epochs: 2                   # the full 2 epochs this time (~2,874 steps)
+
+preference:
+  grad_accum_steps: 8         # 4 x 8 x 4 GPUs = 128 pairs/step, as 4 x 2 x 16 GPUs
+  epochs: 2                   # v1 did 1 epoch (568 steps, val reward acc 0.786)
+
+rl:
+  prompts_per_rank: 64        # 64 x 4 ranks = 256 prompts/step, as 16 x 16 ranks
+  max_steps: 200              # v1 stopped at 65 (deadline); cap so RL cannot drift all night
