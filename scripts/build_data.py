@@ -279,10 +279,14 @@ def tokenize_file(task: dict) -> dict:
         val_f.close()
     os.replace(tmp, final)
     if task.get("delete_after"):
-        try:
-            local.unlink()
-        except OSError:
-            pass
+        # hf_hub_download returns a symlink into the cache's blobs/: delete the blob too,
+        # or the cache keeps every downloaded file and fills the disk (v2 build, 2026-12-14).
+        blob = local.resolve()
+        for p in (local, blob):
+            try:
+                p.unlink()
+            except OSError:
+                pass
     info = {
         "source": task["source"],
         "idx": task["idx"],
@@ -373,6 +377,9 @@ def stage_tokenize(mix: dict, args, repo_root: Path) -> None:
                 )
                 top_up()
                 break
+
+    # Downloads are no longer needed: free the scratch disk before writing the output.
+    shutil.rmtree(workdir / "hf-cache", ignore_errors=True)
 
     # Concatenate shards (in index order) and truncate to the target size.
     manifest_path = out_dir / "manifest.json"
