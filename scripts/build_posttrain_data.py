@@ -86,7 +86,15 @@ def _encode_chunk(args):
     return out
 
 
-def build_sft(tok, out: Path, seq_len: int, seed: int) -> dict:
+def _grounded_rows(grounded: str | None, name: str) -> list[dict]:
+    """Rows of scripts/build_grounded_data.py output (sft.jsonl / pref.jsonl), or none."""
+    if not grounded:
+        return []
+    with open(Path(grounded) / name, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def build_sft(tok, out: Path, seq_len: int, seed: int, grounded: str | None = None) -> dict:
     convs, counts = [], {}
     for name, files, split, limit, field in SFT_SOURCES:
         ds = _load(name, files, split)
@@ -100,6 +108,14 @@ def build_sft(tok, out: Path, seq_len: int, seed: int) -> dict:
                 n += 1
         counts[f"{name}:{files or split}"] = n
         print(f"SFT {name} {files or ''}: {n:,}", flush=True)
+    rows = _grounded_rows(grounded, "sft.jsonl")
+    for row in rows:  # answer from the sources or say they don't say (aulvero agent format)
+        msgs = _clean_messages(row["messages"])
+        if msgs:
+            convs.append(msgs)
+    if rows:
+        counts["grounded"] = len(rows)
+        print(f"SFT grounded ({grounded}): {len(rows):,}", flush=True)
     ident = identity_conversations(seed)
     convs.extend(ident * IDENTITY_REPEATS)
     counts["identity"] = len(ident) * IDENTITY_REPEATS
@@ -164,9 +180,16 @@ def _encode_prompt(tok, prompt_msgs) -> list[int]:
     return tok.encode(text, add_special_tokens=False).ids
 
 
-def build_pref(tok, out: Path, max_prompt: int, max_len: int, seed: int) -> dict:
+def build_pref(
+    tok, out: Path, max_prompt: int, max_len: int, seed: int, grounded: str | None = None,
+    grounded_max_prompt: int = 1536, grounded_max_len: int = 1800,
+) -> dict:
     rows, counts = [], {}
-    for name, fn in PREF_SOURCES.items():
+    sources = [(name, fn, max_prompt, max_len) for name, fn in PREF_SOURCES.items()]
+    if grounded:  # prompts carry the sources: longer than the general ones
+        pairs = [(r["prompt"], r["chosen"], r["rejected"]) for r in _grounded_rows(grounded, "pref.jsonl")]
+        sources.append(("grounded", lambda: iter(pairs), grounded_max_prompt, grounded_max_len))
+    for name, fn, max_prompt, max_len in sources:
         n = 0
         for prompt_msgs, chosen, rejected in fn():
             msgs = _clean_messages(list(prompt_msgs) + [{"role": "assistant", "content": "x"}])
@@ -259,6 +282,9 @@ def main() -> None:
     ap.add_argument("--pref-max-len", type=int, default=1024)
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--only", choices=["sft", "pref", "rl"])
+    ap.add_argument("--grounded", help="data/grounded/<v> from scripts/build_grounded_data.py: add its SFT and DPO data")
+    ap.add_argument("--grounded-max-prompt", type=int, default=1536)
+    ap.add_argument("--grounded-max-len", type=int, default=1800)
     args = ap.parse_args()
     global TOKENIZER_PATH
     TOKENIZER_PATH = args.tokenizer
@@ -268,9 +294,12 @@ def main() -> None:
     manifest_path = out / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     if args.only in (None, "sft"):
-        manifest["sft"] = build_sft(tok, out, args.seq_len, args.seed)
+        manifest["sft"] = build_sft(tok, out, args.seq_len, args.seed, args.grounded)
     if args.only in (None, "pref"):
-        manifest["pref"] = build_pref(tok, out, args.pref_max_prompt, args.pref_max_len, args.seed)
+        manifest["pref"] = build_pref(
+            tok, out, args.pref_max_prompt, args.pref_max_len, args.seed,
+            args.grounded, args.grounded_max_prompt, args.grounded_max_len,
+        )
     if args.only in (None, "rl"):
         manifest["rl"] = build_rl(out, args.seed)
     manifest_path.write_text(json.dumps(manifest, indent=2))
