@@ -5,6 +5,11 @@ Aulvero models with QK norm are exported as ``Qwen3ForCausalLM`` and models with
 as ``LlamaForCausalLM``. Both load with plain ``transformers``, vLLM, llama.cpp and
 Ollama, so nobody needs this repo to run a released model.
 
+With ``--model-type heron`` the folder gets its own ``model_type`` (so the Hub does not tag
+it "qwen3"/"llama") plus two small code files that subclass the standard classes; plain
+``transformers`` then needs ``trust_remote_code=True``. ``architectures`` keeps the standard
+class, so vLLM and llama.cpp still load it as before.
+
     python scripts/export_hf.py \
         --checkpoint checkpoints/kestrel-250m/sft/final.pt \
         --output exports/Kestrel-250M-Instruct-v1
@@ -84,7 +89,52 @@ def convert_state_dict(state: dict[str, torch.Tensor], cfg: ModelConfig) -> dict
     return out
 
 
-def export(checkpoint: str, output: str, tokenizer_dir: str | None, dtype: str = "bfloat16") -> Path:
+CONFIG_CODE = '''from transformers import {base}Config
+
+
+class {name}Config({base}Config):
+    model_type = "{model_type}"
+'''
+
+MODELING_CODE = '''from transformers import {base}ForCausalLM, {base}Model
+
+from .configuration_{model_type} import {name}Config
+
+
+class {name}Model({base}Model):
+    config_class = {name}Config
+
+
+class {name}ForCausalLM({base}ForCausalLM):
+    config_class = {name}Config
+'''
+
+
+def set_model_type(folder: str | Path, model_type: str) -> None:
+    """Give an exported folder its own model_type, loadable with trust_remote_code=True."""
+    import json
+
+    folder = Path(folder)
+    cfg_path = folder / "config.json"
+    cfg = json.loads(cfg_path.read_text())
+    arch = cfg["architectures"][0]  # Qwen3ForCausalLM or LlamaForCausalLM: kept for vLLM/llama.cpp
+    base = arch.removesuffix("ForCausalLM")
+    name = model_type.capitalize()
+    fmt = dict(base=base, name=name, model_type=model_type)
+    (folder / f"configuration_{model_type}.py").write_text(CONFIG_CODE.format(**fmt))
+    (folder / f"modeling_{model_type}.py").write_text(MODELING_CODE.format(**fmt))
+    cfg["model_type"] = model_type
+    cfg["auto_map"] = {
+        "AutoConfig": f"configuration_{model_type}.{name}Config",
+        "AutoModel": f"modeling_{model_type}.{name}Model",
+        "AutoModelForCausalLM": f"modeling_{model_type}.{name}ForCausalLM",
+    }
+    cfg_path.write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n")
+
+
+def export(
+    checkpoint: str, output: str, tokenizer_dir: str | None, dtype: str = "bfloat16", model_type: str | None = None
+) -> Path:
     from transformers import AutoModelForCausalLM
 
     ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
@@ -120,6 +170,8 @@ def export(checkpoint: str, output: str, tokenizer_dir: str | None, dtype: str =
             src = Path(tokenizer_dir) / name
             if src.exists():
                 shutil.copy(src, out / name)
+    if model_type:
+        set_model_type(out, model_type)
     return out
 
 
@@ -129,8 +181,9 @@ def main():
     ap.add_argument("--output", required=True)
     ap.add_argument("--tokenizer", default="artifacts/tokenizer")
     ap.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float16", "float32"])
+    ap.add_argument("--model-type", default=None, help="own model_type, e.g. heron (needs trust_remote_code)")
     args = ap.parse_args()
-    out = export(args.checkpoint, args.output, args.tokenizer, args.dtype)
+    out = export(args.checkpoint, args.output, args.tokenizer, args.dtype, args.model_type)
     print(f"Exported to {out}")
 
 

@@ -7,8 +7,8 @@ from aulvero.model import AulveroLM
 transformers = pytest.importorskip("transformers")
 
 
-@pytest.mark.parametrize("qk_norm", [True, False])
-def test_hf_export_matches(tmp_path, tiny_cfg, qk_norm):
+@pytest.mark.parametrize("qk_norm,model_type", [(True, None), (False, None), (True, "heron"), (False, "kestrel")])
+def test_hf_export_matches(tmp_path, tiny_cfg, qk_norm, model_type):
     from scripts.export_hf import export
 
     cfg = ModelConfig(**{**tiny_cfg.to_dict(), "qk_norm": qk_norm})
@@ -20,10 +20,15 @@ def test_hf_export_matches(tmp_path, tiny_cfg, qk_norm):
     ckpt = tmp_path / "final.pt"
     torch.save({"model": model.state_dict(), "model_config": cfg.to_dict()}, ckpt)
 
-    out = export(str(ckpt), str(tmp_path / "hf"), tokenizer_dir=None, dtype="float32")
-    hf = transformers.AutoModelForCausalLM.from_pretrained(out).eval()
-    expected = "Qwen3ForCausalLM" if qk_norm else "LlamaForCausalLM"
-    assert type(hf).__name__ == expected
+    out = export(str(ckpt), str(tmp_path / "hf"), tokenizer_dir=None, dtype="float32", model_type=model_type)
+    hf = transformers.AutoModelForCausalLM.from_pretrained(out, trust_remote_code=bool(model_type)).eval()
+    standard = "Qwen3ForCausalLM" if qk_norm else "LlamaForCausalLM"
+    if model_type:
+        assert type(hf).__name__ == f"{model_type.capitalize()}ForCausalLM"
+        assert isinstance(hf, getattr(transformers, standard))
+        assert hf.config.model_type == model_type
+    else:
+        assert type(hf).__name__ == standard
 
     x = torch.randint(0, cfg.vocab_size, (2, 20))
     with torch.no_grad():
